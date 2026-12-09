@@ -51,7 +51,7 @@ func run() error {
 			}
 			return nil
 		default:
-			return errors.New("usage: makerelay [admin-key|healthcheck]")
+			return errors.New("usage: signtools-relay [admin-key|healthcheck]")
 		}
 	}
 	publicURL := os.Getenv("RELAY_PUBLIC_URL")
@@ -67,6 +67,7 @@ func run() error {
 		return err
 	}
 	a := newRelay(s, publicURL)
+	a.discoveryDomain = os.Getenv("RELAY_DISCOVERY_DOMAIN")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go a.monitor(ctx)
@@ -74,7 +75,7 @@ func run() error {
 		ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan error, 1)
-	log.Printf("MakeRelay listening on %s. Retrieve the console key with the admin-key command.", addr)
+	log.Printf("SignTools-Relay listening on %s. Retrieve the console key with the admin-key command.", addr)
 	go func() { done <- server.ListenAndServe() }()
 	select {
 	case err := <-done:

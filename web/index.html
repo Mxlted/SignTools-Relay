@@ -1,28 +1,63 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#10130f" />
-    <title>MakeRelay · Relay console</title>
+    <meta name="theme-color" content="#1c1d1b" />
+    <title>SignTools-Relay</title>
     <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <script src="/theme.js"></script>
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
-    <div id="login" class="login-page" hidden>
-      <div class="login-brand brand">
-        <img src="/mark.svg" alt="" />MakeRelay
+    <header class="masthead">
+      <div class="mast-inner">
+        <a class="brand" href="#overview" aria-label="SignTools-Relay overview"
+          ><img src="/mark.svg" alt="" />SignTools-Relay</a
+        >
+        <nav id="nav" aria-label="Main navigation" hidden>
+          <a href="#overview" data-page="overview">Overview</a>
+          <a href="#builders" data-page="builders">Builders</a>
+          <a href="#activity" data-page="activity">Activity</a>
+          <a href="#connection" data-page="connection">Connection</a>
+        </nav>
+        <div class="mast-tools">
+          <button
+            id="theme-toggle"
+            class="tool"
+            data-action="theme"
+            aria-label="Switch to light mode"
+            title="Switch to light mode"
+          ></button>
+          <button
+            class="tool"
+            id="lock"
+            data-action="logout"
+            aria-label="Lock console"
+            title="Lock console"
+            hidden
+          >
+            <i data-icon="lock"></i>
+          </button>
+        </div>
       </div>
-      <main class="login-card">
-        <div class="login-content">
-          <div class="eyebrow">
-            <span class="tiny-led"></span> SIGNTOOLS BUILDER
+    </header>
+    <main id="login" class="login" hidden>
+      <div class="login-jacket">
+        <section class="login-poster paper">
+          <span class="eyebrow"><i data-icon="route"></i> Signing relay</span>
+          <h1>Relay<br />console<span class="ink-period">.</span></h1>
+          <div class="poster-art">
+            <canvas class="signal" aria-hidden="true"></canvas>
           </div>
-          <h1>Relay console</h1>
+        </section>
+        <section class="login-form">
+          <div class="login-lock"><i data-icon="lock"></i></div>
+          <h2>Unlock console</h2>
           <p>
-            Unlock your workspace to pair local builders and manage signing
-            jobs.
+            Enter the console key from your relay host to manage builders and
+            signing connections.
           </p>
           <form id="login-form">
             <label for="console-key">Console key</label>
@@ -30,7 +65,7 @@
               id="console-key"
               type="password"
               autocomplete="current-password"
-              placeholder="Enter your console key"
+              placeholder="Enter console key"
               required
             />
             <p id="login-error" class="error" role="alert"></p>
@@ -39,84 +74,34 @@
             </button>
           </form>
           <div class="key-help">
-            <span>Get the key on your relay host</span>
-            <button class="code-copy" data-action="copy-command">
-              <code>docker compose exec relay /makerelay admin-key</code
+            <span class="field-label">Get your console key</span>
+            <button
+              class="code-copy"
+              data-action="copy-command"
+              title="Copy command"
+            >
+              <code>docker compose exec relay /signtools-relay admin-key</code
               ><i data-icon="copy"></i>
             </button>
           </div>
-        </div>
-        <div class="login-art" aria-hidden="true">
-          <canvas class="terrain"></canvas>
-          <div class="map-tag"><span></span> Relay node</div>
-        </div>
-      </main>
-    </div>
-
-    <div id="workspace" class="shell" hidden>
-      <aside class="sidebar">
-        <a class="brand" href="#overview" aria-label="MakeRelay overview"
-          ><img src="/mark.svg" alt="" />MakeRelay</a
-        >
-        <nav aria-label="Main navigation">
-          <p class="nav-label">Workspace</p>
-          <a href="#overview" data-page="overview"
-            ><i data-icon="layout"></i>Overview</a
-          >
-          <a href="#builders" data-page="builders"
-            ><i data-icon="server"></i>Builder pool
-            <span id="nav-count" class="nav-count">0</span></a
-          >
-          <a href="#activity" data-page="activity"
-            ><i data-icon="activity"></i>Activity</a
-          >
-          <p class="nav-label setup-label">Setup</p>
-          <a href="#connection" data-page="connection"
-            ><i data-icon="plug"></i>Connection</a
-          >
-        </nav>
-        <div class="sidebar-foot">
-          <div class="instance-avatar"><i data-icon="terminal"></i></div>
-          <div><b>Local workspace</b><small>Self-hosted relay</small></div>
-          <button
-            class="icon-button"
-            data-action="logout"
-            aria-label="Lock console"
-            title="Lock console"
-          >
-            <i data-icon="logout"></i>
-          </button>
-        </div>
-      </aside>
-      <div class="main-area">
-        <header class="topbar">
-          <div class="breadcrumb">
-            <i data-icon="panel"></i><span>Console</span
-            ><span class="slash">/</span><b id="crumb">Overview</b>
-          </div>
-          <span id="live-label" class="live-label"
-            ><span class="tiny-led"></span> Live updates</span
-          >
-        </header>
-        <main id="page" class="page"></main>
+        </section>
       </div>
-    </div>
-
+    </main>
+    <main id="workspace" hidden>
+      <div id="stream-notice" role="status" hidden></div>
+      <div id="page"></div>
+    </main>
     <dialog id="dialog" aria-labelledby="dialog-title">
-      <div class="dialog-head">
-        <div class="modal-icon" id="dialog-icon"></div>
-        <button
-          class="icon-button"
-          data-action="close"
-          aria-label="Close dialog"
-        >
+      <header class="dialog-head">
+        <span id="dialog-icon"></span>
+        <h2 id="dialog-title"></h2>
+        <button class="tool" data-action="close" aria-label="Close dialog">
           <i data-icon="close"></i>
         </button>
-      </div>
-      <h2 id="dialog-title"></h2>
+      </header>
       <div id="dialog-body"></div>
     </dialog>
     <div id="toast" class="toast" role="status" hidden></div>
-    <noscript>Enable JavaScript to use the MakeRelay console.</noscript>
+    <noscript>Enable JavaScript to use the SignTools-Relay console.</noscript>
   </body>
 </html>

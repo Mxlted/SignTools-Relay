@@ -50,9 +50,10 @@ func (s *state) record(kind, message string) {
 }
 
 type store struct {
-	mu   sync.Mutex
-	path string
-	data state
+	mu      sync.Mutex
+	path    string
+	data    state
+	changed chan struct{}
 }
 
 func readState(dir string) (state, error) {
@@ -74,7 +75,7 @@ func openStore(dir string) (*store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	s := &store{path: filepath.Join(dir, "state.json")}
+	s := &store{path: filepath.Join(dir, "state.json"), changed: make(chan struct{})}
 	data, err := readState(dir)
 	switch {
 	case err == nil:
@@ -96,6 +97,24 @@ func (s *store) snapshot() state {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.data
+}
+
+// A slow console can skip intermediate notifications and read the latest snapshot.
+func (s *store) watch() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changed
+}
+
+func (s *store) notifyLocked() {
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
+func (s *store) notify() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.notifyLocked()
 }
 
 func (s *store) change(edit func(*state) error) error {
@@ -127,6 +146,7 @@ func (s *store) change(edit func(*state) error) error {
 		return err
 	}
 	s.data = next
+	s.notifyLocked()
 	return nil
 }
 

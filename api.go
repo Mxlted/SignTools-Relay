@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -43,6 +44,7 @@ func signSession(expiry, key string) string {
 	return expiry + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+// Keep the established cookie and hop header for in-place upgrades.
 const cookieName = "makerelay_session"
 
 func (a *relay) login(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +73,9 @@ func (a *relay) admin(next http.HandlerFunc) http.HandlerFunc {
 			n, err := strconv.ParseInt(expiry, 10, 64)
 			if ok && err == nil && n > time.Now().Unix() &&
 				hmac.Equal([]byte(c.Value), []byte(signSession(expiry, a.store.snapshot().AdminKey))) {
-				next(w, r)
+				ctx, cancel := context.WithDeadline(r.Context(), time.Unix(n, 0))
+				defer cancel()
+				next(w, r.WithContext(ctx))
 				return
 			}
 		}
@@ -91,6 +95,13 @@ func (a *relay) service(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "Relay loop detected.", 508)
 			return
 		}
+		a.mu.Lock()
+		previous := a.lastContact
+		a.lastContact = time.Now().UTC()
+		a.mu.Unlock()
+		if time.Since(previous) > time.Second {
+			a.store.notify()
+		}
 		next(w, r)
 	}
 }
@@ -102,10 +113,11 @@ type builderView struct {
 	health
 }
 
-func (a *relay) dashboard(w http.ResponseWriter, r *http.Request) {
+func (a *relay) dashboardState() map[string]any {
 	s := a.store.snapshot()
 	builders := make([]builderView, 0, len(s.Builders))
 	a.mu.RLock()
+	contact := a.lastContact
 	for _, b := range s.Builders {
 		h := a.health[b.ID]
 		if h.target.URL != b.URL || h.target.Key != b.Key {
@@ -114,21 +126,60 @@ func (a *relay) dashboard(w http.ResponseWriter, r *http.Request) {
 		builders = append(builders, builderView{b.ID, b.Name, b.URL, h})
 	}
 	a.mu.RUnlock()
-	jsonReply(w, 200, map[string]any{"builders": builders, "routed": s.Routed, "events": s.Events,
-		"publicURL": a.publicURL, "settingsReceived": s.Secrets != nil})
+	view := map[string]any{"builders": builders, "routed": s.Routed, "events": s.Events,
+		"publicURL": a.publicURL, "settingsReceived": s.Secrets != nil, "discoveryDomain": a.discoveryDomain}
+	if !contact.IsZero() {
+		view["lastContact"] = contact
+	}
+	return view
+}
+
+func (a *relay) dashboard(w http.ResponseWriter, r *http.Request) {
+	jsonReply(w, 200, a.dashboardState())
 }
 
 func (a *relay) saveBuilder(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Name string `json:"name"`
-		URL  string `json:"url"`
-		Key  string `json:"key"`
+		Name   string `json:"name"`
+		URL    string `json:"url"`
+		Key    string `json:"key"`
+		Verify bool   `json:"verify"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
 	id := r.PathValue("id")
 	b := builder{ID: id, Name: in.Name, URL: in.URL, Key: in.Key}
+	existing := a.store.snapshot().Builders
+	if id == "" {
+		b.ID = rand.Text()
+	} else {
+		idx := slices.IndexFunc(existing, func(old builder) bool { return old.ID == id })
+		if idx < 0 {
+			http.Error(w, errMissingBuilder.Error(), 404)
+			return
+		}
+		// Reuse a saved key only for the exact address that owns it.
+		origin, _ := baseURL(b.URL)
+		if in.Key == "" && existing[idx].URL == origin {
+			b.Key = existing[idx].Key
+		}
+	}
+	if err := b.validate(); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	var h health
+	if in.Verify {
+		h = a.check(r.Context(), b)
+		if r.Context().Err() != nil {
+			return
+		}
+		if !h.online() {
+			jsonReply(w, http.StatusUnprocessableEntity, map[string]string{"status": h.Status})
+			return
+		}
+	}
 	var inputErr error
 	a.dispatch.Lock()
 	err := a.store.change(func(s *state) error {
@@ -140,16 +191,10 @@ func (a *relay) saveBuilder(w http.ResponseWriter, r *http.Request) {
 			}
 			old := s.Builders[idx]
 			b.LastRouted = old.LastRouted
-			// Never send a stored key to a different origin without explicit re-entry.
-			normalized, _ := baseURL(b.URL)
-			if b.Key == "" && old.URL == normalized {
-				b.Key = old.Key
+			if in.Key == "" && (old.URL != b.URL || old.Key != b.Key) {
+				inputErr = errors.New("builder details changed during verification; reopen the builder and try again")
+				return inputErr
 			}
-		} else {
-			b.ID = rand.Text()
-		}
-		if inputErr = b.validate(); inputErr != nil {
-			return inputErr
 		}
 		for _, other := range s.Builders {
 			if other.ID != b.ID && other.URL == b.URL {
@@ -175,7 +220,12 @@ func (a *relay) saveBuilder(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		http.Error(w, "Could not save the builder.", 500)
 	default:
-		h := a.probe(r.Context(), b)
+		if in.Verify {
+			a.remember(h)
+		} else {
+			h = a.probe(r.Context(), b)
+		}
+		a.store.notify()
 		jsonReply(w, 200, builderView{b.ID, b.Name, b.URL, h})
 	}
 }
@@ -219,13 +269,15 @@ func (a *relay) handler() http.Handler {
 		w.WriteHeader(204)
 	}))
 	mux.HandleFunc("GET /api/state", a.admin(a.dashboard))
+	mux.HandleFunc("GET /api/live", a.admin(a.live))
 	mux.HandleFunc("GET /api/connection", a.admin(func(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, 200, map[string]string{"key": a.store.snapshot().RelayKey})
 	}))
 	mux.HandleFunc("POST /api/builders", a.admin(a.saveBuilder))
 	mux.HandleFunc("PUT /api/builders/{id}", a.admin(a.saveBuilder))
 	mux.HandleFunc("DELETE /api/builders/{id}", a.admin(a.removeBuilder))
-	mux.HandleFunc("POST /api/discover", a.admin(discover))
+	mux.HandleFunc("POST /api/discover", a.admin(a.discover))
+	mux.HandleFunc("GET /api/discovery", a.admin(a.discoveryStream))
 	web, _ := fs.Sub(assets, "web")
 	files := http.FileServerFS(web)
 	mux.Handle("GET /", files)

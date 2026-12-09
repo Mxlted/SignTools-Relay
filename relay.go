@@ -39,15 +39,18 @@ type relay struct {
 	publicURL string
 	// Serialize settings, enrollment changes and dispatch decisions. Monitoring
 	// and live status streams never hold the dispatch lock.
-	dispatch sync.Mutex
-	mu       sync.RWMutex
-	health   map[string]health
-	latest   string
+	dispatch        sync.Mutex
+	mu              sync.RWMutex
+	health          map[string]health
+	latest          string
+	lastContact     time.Time
+	discoveryDomain string
+	recheck         chan struct{}
 }
 
 func newRelay(s *store, publicURL string) *relay {
 	return &relay{
-		store: s, publicURL: publicURL, latest: s.snapshot().LastBuilder, health: make(map[string]health),
+		store: s, publicURL: publicURL, latest: s.snapshot().LastBuilder, health: make(map[string]health), recheck: make(chan struct{}, 1),
 		client: &http.Client{
 			Transport: &http.Transport{
 				DialContext:           (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -86,7 +89,7 @@ func jobCount(r *bufio.Reader, prefix string) (int, bool) {
 	return int(n), err == nil && n >= 0
 }
 
-func (a *relay) probe(ctx context.Context, b builder) health {
+func (a *relay) check(ctx context.Context, b builder) health {
 	h := health{Status: "offline", Checked: time.Now().UTC(), target: b}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
@@ -109,14 +112,27 @@ func (a *relay) probe(ctx context.Context, b builder) health {
 			}
 		case http.StatusUnauthorized, http.StatusForbidden:
 			h.Status = "auth"
+		case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusLoopDetected:
+			h.Status = "invalid"
 		}
 	}
 	h.Latency = time.Since(h.Checked).Milliseconds()
+	return h
+}
+
+func (a *relay) remember(h health) {
 	a.mu.Lock()
-	if !a.health[b.ID].Checked.After(h.Checked) {
-		a.health[b.ID] = h
+	if !a.health[h.target.ID].Checked.After(h.Checked) {
+		a.health[h.target.ID] = h
 	}
 	a.mu.Unlock()
+}
+
+func (a *relay) probe(ctx context.Context, b builder) health {
+	h := a.check(ctx, b)
+	if ctx.Err() == nil {
+		a.remember(h)
+	}
 	return h
 }
 
@@ -141,14 +157,21 @@ func (a *relay) inspect(ctx context.Context, builders []builder) []health {
 }
 
 func (a *relay) monitor(ctx context.Context) {
-	tick := time.NewTicker(checkInterval)
-	defer tick.Stop()
-	for {
-		a.inspect(ctx, a.store.snapshot().Builders)
+	for ctx.Err() == nil {
+		checks := a.inspect(ctx, a.store.snapshot().Builders)
+		a.store.notify()
+		delay := checkInterval
+		for _, h := range checks {
+			if h.Status == "busy" {
+				delay = 2 * time.Second
+				break
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-a.recheck:
+		case <-time.After(delay):
 		}
 	}
 }
@@ -263,6 +286,11 @@ func (a *relay) trigger(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			// The worker accepted the trigger. Returning failure could duplicate the job.
 			log.Printf("accepted trigger; could not persist receipt: %v", err)
+		}
+		// Sample the worker after acceptance so a short job can appear in the console.
+		select {
+		case a.recheck <- struct{}{}:
+		default:
 		}
 		w.WriteHeader(200)
 		return

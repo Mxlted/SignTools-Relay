@@ -6,7 +6,8 @@ COPY *.go ./
 COPY web ./web
 RUN mkdir -p -m 0700 /out/data \
     && chown 65532:65532 /out/data \
-    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/makerelay .
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/signtools-relay . \
+    && ln -s signtools-relay /out/makerelay
 
 FROM scratch
 COPY --from=build /out/ /
@@ -14,4 +15,4 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 ENV RELAY_DATA_DIR=/data
 USER 65532:65532
 EXPOSE 8091
-ENTRYPOINT ["/makerelay"]
+ENTRYPOINT ["/signtools-relay"]

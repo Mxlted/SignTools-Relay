@@ -1,4 +1,4 @@
-name: makerelay
+name: signtools-relay
 
 services:
   relay:
@@ -9,6 +9,7 @@ services:
     environment:
       RELAY_ADDR: ":${RELAY_PORT:-8091}"
       RELAY_PUBLIC_URL: "${RELAY_PUBLIC_URL:-}"
+      RELAY_DISCOVERY_DOMAIN: "${RELAY_DISCOVERY_DOMAIN:-}"
     volumes:
       - relay-data:/data
     read_only: true
@@ -17,7 +18,7 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD", "/makerelay", "healthcheck"]
+      test: ["CMD", "/signtools-relay", "healthcheck"]
       interval: 30s
       timeout: 3s
       retries: 3

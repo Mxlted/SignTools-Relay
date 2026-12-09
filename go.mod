@@ -1,4 +1,4 @@
-module makerelay
+module signtools-relay
 
 go 1.26.0
 

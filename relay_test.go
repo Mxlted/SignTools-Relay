@@ -6,15 +6,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/libp2p/zeroconf/v2"
 )
 
 func TestBonjourInstanceName(t *testing.T) {
@@ -27,6 +31,22 @@ func TestBonjourInstanceName(t *testing.T) {
 		if got := instanceName(escaped); got != want {
 			t.Errorf("instanceName(%q) = %q, want %q", escaped, got, want)
 		}
+	}
+}
+
+func TestDiscoveryAddressChoices(t *testing.T) {
+	e := &zeroconf.ServiceEntry{HostName: "studio.local.", Port: 8090,
+		AddrIPv4: []net.IP{net.ParseIP("192.0.2.4"), net.ParseIP("192.0.2.4")},
+		AddrIPv6: []net.IP{net.ParseIP("fe80::1"), net.ParseIP("2001:db8::4")}}
+	e.Instance = `My\ Studio`
+	b := bonjourBuilder(e)
+	want := []string{"http://192.0.2.4:8090", "http://[2001:db8::4]:8090", "http://studio.local:8090"}
+	if b.Name != "My Studio" || b.URL != want[0] || !slices.Equal(b.URLs, want) {
+		t.Fatalf("unexpected Bonjour choices: %+v", b)
+	}
+	result := dnsBuilders([]*net.SRV{{Target: ".", Port: 8090}, {Target: "studio.example.", Port: 8099}})
+	if len(result) != 1 || result[0].URL != "http://studio.example:8099" || result[0].Source != "DNS SRV" {
+		t.Fatalf("unexpected unicast discovery: %+v", result)
 	}
 }
 
@@ -297,4 +317,81 @@ func TestManagementAndServiceKeysAreIsolated(t *testing.T) {
 	c.call("POST", "/api/discover", "", s.RelayKey, 401)
 	c.call("GET", "/api/connection", "", s.RelayKey, 401)
 	c.call("POST", "/api/login", `{"key":"bad"}`, "", 401)
+}
+
+func TestVerifyBeforeSaving(t *testing.T) {
+	c := testConsole(t, t.TempDir())
+	x := worker(t, "verified")
+	save := func(path, method, key string, verify bool, code int) *httptest.ResponseRecorder {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"name": "Studio", "url": x.server.URL, "key": key, "verify": verify})
+		return c.call(method, path, string(payload), "", code)
+	}
+	rejected := save("/api/builders", "POST", "wrong-key", true, 422)
+	if !strings.Contains(rejected.Body.String(), `"auth"`) || len(c.store.snapshot().Builders) != 0 {
+		t.Fatal("a rejected key was enrolled or was reported as offline")
+	}
+	save("/api/builders", "POST", x.key, true, 200)
+	saved := c.store.snapshot().Builders[0]
+	save("/api/builders/"+saved.ID, "PUT", "mistyped-key", true, 422)
+	if c.store.snapshot().Builders[0].Key != x.key {
+		t.Fatal("failed verification replaced working credentials")
+	}
+	x.online.Store(false)
+	offline := save("/api/builders/"+saved.ID, "PUT", "", true, 422)
+	if !strings.Contains(offline.Body.String(), `"offline"`) {
+		t.Fatal("missing offline result")
+	}
+	save("/api/builders/"+saved.ID, "PUT", "", false, 200)
+}
+
+func TestLiveConsoleGetsUpdatesAndExpires(t *testing.T) {
+	c := testConsole(t, t.TempDir())
+	srv := httptest.NewServer(c.http)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/live", nil)
+	keys := c.store.snapshot()
+	expiry := fmt.Sprint(time.Now().Add(2 * time.Second).Unix())
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: signSession(expiry, keys.AdminKey)})
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("unexpected live response: %d", resp.StatusCode)
+	}
+	reader := bufio.NewReader(resp.Body)
+	read := func() string {
+		t.Helper()
+		line, err := reader.ReadString('\n')
+		if err != nil || line != "event: state\n" {
+			t.Fatalf("expected state event, got %q, %v", line, err)
+		}
+		line, err = reader.ReadString('\n')
+		if err != nil || !strings.HasPrefix(line, "data: ") || !json.Valid([]byte(line[6:])) {
+			t.Fatalf("invalid event data: %v", err)
+		}
+		if strings.Contains(line, keys.AdminKey) || strings.Contains(line, keys.RelayKey) || strings.Contains(line, "private-settings") {
+			t.Fatal("live view exposed credentials")
+		}
+		if separator, err := reader.ReadString('\n'); err != nil || separator != "\n" {
+			t.Fatal("missing event separator")
+		}
+		return line
+	}
+	if !strings.Contains(read(), `"settingsReceived":false`) {
+		t.Fatal("missing initial snapshot")
+	}
+	c.serviceCall("POST", "/secrets", "token=private-settings", 200)
+	for !strings.Contains(read(), `"settingsReceived":true`) {
+	}
+	if _, err := io.Copy(io.Discard, reader); err != nil {
+		t.Fatalf("stream did not end at session expiry: %v", err)
+	}
+	c.cookie = nil
+	c.call("GET", "/api/live", "", keys.RelayKey, 401)
+	c.call("GET", "/api/discovery", "", keys.RelayKey, 401)
 }
