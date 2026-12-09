@@ -15,6 +15,8 @@ import (
 	"github.com/miekg/dns"
 )
 
+const builderService = "_signtools._tcp"
+
 type foundBuilder struct {
 	Name   string   `json:"name"`
 	URL    string   `json:"url"`
@@ -78,16 +80,22 @@ func dnsBuilders(records []*net.SRV) []foundBuilder {
 	return builders
 }
 
-func (a *relay) browse(ctx context.Context, emit func(foundBuilder) error) ([]foundBuilder, string) {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+func (a *relay) browse(r *http.Request, emit func(foundBuilder) error) ([]foundBuilder, string) {
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	// Separate sockets allow IPv4-only and IPv6-only hosts to use discovery.
 	v4, v6 := make(chan *zeroconf.ServiceEntry), make(chan *zeroconf.ServiceEntry)
 	finished := make(chan error, 2)
 	for family, ch := range map[zeroconf.IPType]chan *zeroconf.ServiceEntry{zeroconf.IPv4: v4, zeroconf.IPv6: v6} {
 		go func() {
-			finished <- zeroconf.Browse(ctx, "_signtools._tcp", "local", ch, zeroconf.SelectIPTraffic(family))
+			finished <- zeroconf.Browse(ctx, builderService, "local", ch, zeroconf.SelectIPTraffic(family))
 		}()
+	}
+	var direct <-chan []foundBuilder
+	if peer, ok := consoleBonjourPeer(r.RemoteAddr); ok {
+		result := make(chan []foundBuilder, 1)
+		direct = result
+		go func() { result <- directBonjour(ctx, peer) }()
 	}
 	type dnsResult struct {
 		records []*net.SRV
@@ -133,7 +141,7 @@ func (a *relay) browse(ctx context.Context, emit func(foundBuilder) error) ([]fo
 	}
 	var warnings []string
 	failed := 0
-	for remaining := 2; remaining > 0 || unicast != nil; {
+	for remaining := 2; remaining > 0 || unicast != nil || direct != nil; {
 		select {
 		case e, ok := <-v4:
 			if !ok {
@@ -152,6 +160,11 @@ func (a *relay) browse(ctx context.Context, emit func(foundBuilder) error) ([]fo
 			if err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
 				failed++
 			}
+		case builders := <-direct:
+			direct = nil
+			for _, b := range builders {
+				add(b)
+			}
 		case dns := <-unicast:
 			unicast = nil
 			var e *net.DNSError
@@ -164,7 +177,7 @@ func (a *relay) browse(ctx context.Context, emit func(foundBuilder) error) ([]fo
 		}
 	}
 	if failed == 2 {
-		warnings = append(warnings, "Bonjour is unavailable on the relay’s network interfaces.")
+		warnings = append(warnings, "Multicast Bonjour is unavailable on the relay’s network interfaces.")
 	}
 	list := make([]foundBuilder, 0, len(found))
 	for _, b := range found {
@@ -179,12 +192,12 @@ func (a *relay) discoveryStream(w http.ResponseWriter, r *http.Request) {
 	if sendEvent(w, "scanning", true) != nil {
 		return
 	}
-	_, warning := a.browse(r.Context(), func(b foundBuilder) error { return sendEvent(w, "builder", b) })
+	_, warning := a.browse(r, func(b foundBuilder) error { return sendEvent(w, "builder", b) })
 	_ = sendEvent(w, "complete", warning)
 }
 
 func (a *relay) discover(w http.ResponseWriter, r *http.Request) {
-	list, warning := a.browse(r.Context(), nil)
+	list, warning := a.browse(r, nil)
 	if len(list) == 0 && warning != "" {
 		http.Error(w, warning, 503)
 		return

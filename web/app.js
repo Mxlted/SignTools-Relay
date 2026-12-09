@@ -668,7 +668,7 @@ function scan() {
   openDialog(
     "Discover builders",
     "radar",
-    `<p class="intro">Listening for SignTools builders on the relay’s network${data.discoveryDomain ? " and in " + esc(data.discoveryDomain) : ""}.</p>
+    `<p class="intro">Looking for builders on the relay’s network${data.discoveryDomain ? " and in " + esc(data.discoveryDomain) : ""}. Opening this console on a builder Mac also lets the relay check that Mac directly over the LAN.</p>
     <div class="scan-readout" data-scanning="true"><span class="scan-antenna">${icon("radar")}</span><div><strong id="scan-status" role="status">Listening for builders…</strong><small id="scan-detail">Bonjour${data.discoveryDomain ? " + DNS SRV" : " service discovery"}</small></div></div>
     <div id="scan-results"></div><div id="scan-help" class="hint"></div>
     <div class="form-actions"><button class="btn" id="rescan" data-action="scan" hidden>Scan again</button><button class="btn primary" data-action="add">Paste config</button></div>`,
@@ -719,7 +719,7 @@ function scan() {
     $("#scan-help").textContent = [
       warning,
       !discovered.length
-        ? "Start the Mac builder on its LAN address. If multicast cannot reach the relay, use Paste config."
+        ? "Start the builder on its LAN address. On that Mac, open the relay’s LAN address and scan again, or use Paste config."
         : "",
     ]
       .filter(Boolean)

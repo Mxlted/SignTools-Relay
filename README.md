@@ -10,7 +10,7 @@ Give SignTools one stable builder URL. SignTools-Relay pairs with your self-host
 
 **Upgrading an existing installation?** Keep its Compose project name so Docker reuses its service and data volume. For an installation started with the former defaults, add `COMPOSE_PROJECT_NAME=makerelay` to your existing `.env` before rebuilding. If you previously set a custom project name, keep that value. New installations use `signtools-relay`.
 
-Run these commands from this directory on a host that can reach your builder Macs.
+Run these commands from this directory on a host that can reach your builder Macs. For LAN-wide discovery on a Linux host or NAS, start the relay with the [LAN discovery override](#lan-discovery).
 
 ```sh
 docker compose up -d --build
@@ -36,11 +36,13 @@ builder:
 
 ## LAN discovery
 
-**Discover builders** listens for `_signtools._tcp.local.` on IPv4 and IPv6 for eight seconds. Results appear as advertisements arrive. Select **Pair** on a result, choose its advertised address or hostname, and enter that worker’s key. A hostname can follow a changing IP when the relay’s resolver supports it. Discovery itself sends no credentials.
+On the builder Mac, open the relay’s LAN address and choose **Discover builders**. The relay listens for `_signtools._tcp.local.` on IPv4 and IPv6 for eight seconds. It also sends a direct Bonjour query to the console connection’s private IP on UDP port 5353. This lets a bridged relay find the Mac running the console when multicast cannot reach the container. The relay must see the Mac’s LAN IP as its connection peer and the Mac must accept the query. A reverse proxy can hide the Mac’s address.
+
+Results appear as they arrive. Select **Pair**, choose the advertised address or hostname, and enter the worker’s key. A hostname can follow a changing IP when the relay’s resolver supports it. Discovery itself sends no credentials.
 
 For routed networks with local DNS, publish an SRV record for `_signtools._tcp` in your DNS domain and point it at each builder’s hostname and listening port. Set `RELAY_DISCOVERY_DOMAIN` to that domain. The relay queries those records alongside Bonjour. Pasting a builder configuration also works across networks that allow direct HTTP connections.
 
-The default Compose network supports manual pairing with reachable LAN addresses. Docker bridges and Docker Desktop often cannot receive multicast advertisements from the physical LAN. On native Linux, use the host-network override to enable discovery on the host’s interfaces. On Docker Desktop, manual pairing by LAN IP also works when the worker listens on its LAN address. [Docker host networking](https://docs.docker.com/engine/network/drivers/host/)
+To discover **other Macs** from any device on the LAN, multicast must reach the relay. Docker bridges and Docker Desktop often cannot receive advertisements from the physical LAN. On native Linux, including a Linux NAS, use the host-network override to listen on the host’s interfaces. Run this in the existing Compose project to keep its data volume. [Docker host networking](https://docs.docker.com/engine/network/drivers/host/)
 
 ```sh
 docker compose -f compose.yaml -f compose.lan.yaml up -d --build
