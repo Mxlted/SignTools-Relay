@@ -1,0 +1,5 @@
+# Native Linux host networking makes the LAN's Bonjour multicast visible.
+services:
+  relay:
+    network_mode: host
+    ports: !reset []

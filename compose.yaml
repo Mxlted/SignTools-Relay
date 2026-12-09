@@ -1,0 +1,27 @@
+name: makerelay
+
+services:
+  relay:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${RELAY_PORT:-8091}:${RELAY_PORT:-8091}"
+    environment:
+      RELAY_ADDR: ":${RELAY_PORT:-8091}"
+      RELAY_PUBLIC_URL: "${RELAY_PUBLIC_URL:-}"
+    volumes:
+      - relay-data:/data
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/makerelay", "healthcheck"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  relay-data:
